@@ -2,7 +2,10 @@
 // delivery (draw, guard, freeze, takeout, peel) is run through the real
 // physics simulator and the resulting position is evaluated, so the AI
 // genuinely reads curl, weight and collisions. Difficulty is execution
-// noise plus how deep the candidate search goes.
+// noise plus how deep the candidate search goes, and an optional rival
+// profile from ladder.js (guard/draw/freeze/takeout appetite, opening
+// book weight, noise and call randomness) gives each named skip on the
+// rival ladder a calling style the shot search actually obeys.
 import { SHEET, simulateShot, scoreEnd, distToButton, inHouse, expectedCurl } from './physics.js';
 
 /**
@@ -51,7 +54,7 @@ function hitCandidate(target, spin, speed) {
  * to steal or blank. Returns { aimY, speed, spin, kind, sweep } where sweep
  * says whether the AI sweepers should work the stone.
  */
-export function chooseShot(stones, team, difficulty, stonesLeft, hasHammer, rng) {
+export function chooseShot(stones, team, difficulty, stonesLeft, hasHammer, rng, profile = null) {
   const opp = 1 - team;
   const live = stones.filter((s) => !s.out);
   const oppInHouse = live.filter((s) => s.team === opp && inHouse(s))
@@ -90,7 +93,7 @@ export function chooseShot(stones, team, difficulty, stonesLeft, hasHammer, rng)
     candidates.push({ aimY: 0.4, speed: 9.4, spin: 1, kind: 'peel', label: 'blank the end' });
   }
 
-  const noise = [0.24, 0.09, 0.02][difficulty] ?? 0.09;
+  const noise = ([0.24, 0.09, 0.02][difficulty] ?? 0.09) * (profile?.noiseScale ?? 1);
   let best = null;
   for (const c of candidates) {
     const sim = simulateShot(live, { team, aimY: c.aimY, speed: c.speed, spin: c.spin });
@@ -105,10 +108,14 @@ export function chooseShot(stones, team, difficulty, stonesLeft, hasHammer, rng)
     // Opening book: one-ply evaluation cannot see that an early draw just
     // gets taken out, so the first stones of an end go up as guards,
     // exactly as a real skip calls it.
-    if (c.kind === 'guard' && stonesLeft >= 7) value += 9.5;
+    if (c.kind === 'guard' && stonesLeft >= 7) value += 9.5 * (profile?.openingGuard ?? 1);
     if (c.kind === 'guard' && stonesLeft === 6 && ownInHouse.length === 0) value += 2.2;
     if (c.kind === 'peel' && oppGuards.length === 0 && counting.team !== null) value -= 0.6;
-    value += (rng() - 0.5) * (difficulty === 0 ? 2.6 : difficulty === 1 ? 0.7 : 0.08);
+    // Rival style: the Gardener's guards and the Hammer's takeouts are
+    // worth more to them than the raw position score says (ladder.js).
+    if (profile?.bias) value += profile.bias[c.kind] ?? 0;
+    value += (rng() - 0.5) * (difficulty === 0 ? 2.6 : difficulty === 1 ? 0.7 : 0.08)
+      * (profile?.chaos ?? 1);
     if (!best || value > best.value) best = { ...c, value };
   }
   // Execution error: the skip calls it right, the hand is human.

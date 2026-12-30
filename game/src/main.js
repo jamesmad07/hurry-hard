@@ -1,18 +1,31 @@
 // main.js — HURRY HARD! game loop and match orchestration: aiming with a
-// live curl prediction, delivery, sweeping, AI turns, end scoring and the
-// broadcast camera that pushes in from the full sheet to the house.
+// live curl prediction, delivery, sweeping, AI turns, end scoring, the
+// broadcast camera that pushes in from the full sheet to the house (and
+// pulls back to the full sheet for ghost replay), the rival skip ladder
+// (six named AI skips with different calling styles, W-L saved), the
+// called-shot drill board (graded throws on set-up positions, stars
+// saved) and ghost replay of the last delivery over the live sheet.
 import {
   SHEET, makeStone, stepStones, anyMoving, applyOutOfPlay, simulateShot,
   weightToSpeed, speedToWeight, speedForStopDistance, scoreEnd, shotStone,
 } from './physics.js';
 import {
   TEAMS, newMatch, currentTeam, stonesLeft, isHumanTurn, guardSnapshot,
-  enforceFreeGuard, finishEnd, say, totalScore,
+  enforceFreeGuard, finishEnd, say, totalScore, endLabel,
 } from './state.js';
+import {
+  RIVAL_SKIPS, LADDER_TIERS, rivalById, nextRival, isUnlocked, ladderRecord,
+  loadLadderProgress, saveLadderProgress, recordLadderResult,
+} from './ladder.js';
 import { chooseShot } from './ai.js';
 import { drawFrame, screenToWorld, W, H } from './render.js';
 import { attachInput } from './input.js';
 import { buildShot } from './shots.js';
+import {
+  CALLED_SHOT_DRILLS, DRILL_MAX_STARS, evaluateDrill, loadDrillProgress,
+  saveDrillProgress, recordDrillResult, totalDrillStars, firstUnfinishedDrill,
+} from './drills.js';
+import { GhostReplay } from './replay.js';
 import { mulberry32 } from './random.js';
 import * as audio from './audio.js';
 
@@ -26,13 +39,14 @@ const rng = mulberry32(Number(params.get('seed') ?? 20261229));
 
 let match = newMatch('ai', 1);
 let aim = { aimY: -0.6, weight: 0.41, spin: 1, shotType: 'draw' };
-let camera = { cx: -8.7, cy: 0, scale: 35 };
+let camera = { cx: -9.15, cy: 0, scale: 38 };
 let delivered = null;
 let sweepHeld = false;
 let aiPlan = null;
 let trail = [];
 let replayTrail = [];
 let particles = [];
+let impact = null;
 let banner = null;
 let bannerTimer = 0;
 let aiTimer = 0;
@@ -44,7 +58,21 @@ let time = 0;
 let shoutCooldown = 0;
 const frozenShot = params.get('shot');
 
-const AIM_CAM = { cx: -8.7, cy: 0, scale: 35 };
+// Called-shot drills + ghost replay state. Drilling swaps in a set-up
+// position on the same sheet (keeping the match's end/score/hammer in the
+// top bug) and restores the saved match untouched on exit.
+let screen = 'match';            // 'match' | 'drills' | 'ladder'
+let savedMatch = null;
+let drillSession = null;         // { index, attempts, lastResult, awaiting, setupIds }
+let drillProgress = loadDrillProgress();
+let ladderProgress = loadLadderProgress();
+let ladderRecorded = false;      // this match's W/L already written
+const ghostReplay = new GhostReplay();
+let replayPlayback = null;       // { t } while the ghost is playing
+let frozenGhost = null;          // screenshot preset ghost frame
+
+// Full sheet filling the frame width while aiming (crowd trimmed in render).
+const AIM_CAM = { cx: -9.15, cy: 0, scale: 38 };
 const HOUSE_CAM = { cx: -0.45, cy: 0, scale: 94 };
 
 function fitCanvas() {
@@ -109,6 +137,11 @@ function releaseStone(shot) {
   match.phase = 'sliding';
   trail = [{ x: stone.x, y: stone.y }];
   banner = null;
+  replayPlayback = null;
+  ghostReplay.begin(
+    screen === 'drills' ? CALLED_SHOT_DRILLS[drillSession.index].name : (shot.kind ?? aim.shotType),
+    stone.id, time);
+  ghostReplay.record(time, match.stones);
   audio.releaseWhoosh();
   statusEl.textContent = `${TEAMS[team].name} delivers a ${shot.kind ?? aim.shotType}.`;
 }
@@ -124,8 +157,32 @@ function settleShot() {
   const removed = applyOutOfPlay(match.stones, delivered.id);
   const fgzNote = enforceFreeGuard(match, guardSnap, delivered.id);
   guardSnap = null;
-  audio.setRumble(0); audio.setSweeping(false);
+  audio.stopBeds();
   replayTrail = trail;
+  ghostReplay.finish(time, match.stones);
+  if (screen === 'drills' && drillSession) {
+    // Grade the called shot from where the stones actually settled.
+    const drill = CALLED_SHOT_DRILLS[drillSession.index];
+    const result = evaluateDrill(drill, match.stones, delivered.id, drillSession.setupIds);
+    drillSession.attempts++;
+    drillSession.lastResult = result;
+    drillSession.awaiting = true;
+    const newBest = recordDrillResult(drillProgress, drill.id, result.stars);
+    if (newBest) saveDrillProgress(drillProgress);
+    match.phase = 'endDone'; // settled: retry, next, or ghost-replay it
+    banner = {
+      title: result.headline,
+      sub: `${result.detail} · ★ ${totalDrillStars(drillProgress)}/${DRILL_MAX_STARS}`,
+      colour: result.stars ? '#ffd166' : '#fca5a5',
+    };
+    bannerTimer = 999;
+    if (result.stars === 3) audio.crowdCheer(true);
+    else if (result.stars > 0) audio.crowdCheer(false);
+    say(match, `${result.headline} — ${result.detail}`);
+    statusEl.textContent = `${result.headline}. ${result.detail}`;
+    predictionDirty = true;
+    return;
+  }
   const team = delivered.team;
   if (fgzNote) say(match, fgzNote);
   else if (removed.some((s) => s.id === delivered.id)) {
@@ -140,7 +197,10 @@ function settleShot() {
     endTimer = 3.6;
     const result = scoreEnd(match.stones);
     banner = result.team === null
-      ? { title: `END ${match.end} BLANKED`, sub: `Hammer stays with ${TEAMS[match.hammer].name}`, colour: '#14b8a6' }
+      ? {
+          title: `${match.end > 8 ? 'EXTRA END' : `END ${match.end}`} BLANKED`,
+          sub: `Hammer stays with ${TEAMS[match.hammer].name}`, colour: '#14b8a6',
+        }
       : {
           title: `${TEAMS[result.team].name} SCORES ${result.points}`,
           sub: `Hammer passes to ${TEAMS[1 - result.team].name}`,
@@ -161,16 +221,32 @@ function closeEnd() {
   say(match, summary);
   trail = []; replayTrail = []; delivered = null;
   if (match.phase === 'matchDone') {
+    // Ladder bookkeeping, once per match: a win beats the rival and
+    // unlocks the next skip; a loss leaves them next up for a rematch.
+    let sub = 'Eight ends of guards, takeouts and hammer pressure. New match?';
+    if (match.mode === 'ai' && match.rivalId && !ladderRecorded) {
+      ladderRecorded = true;
+      const rival = rivalById(match.rivalId);
+      const won = match.winner === 0;
+      const { next } = recordLadderResult(ladderProgress, rival.id, won);
+      saveLadderProgress(ladderProgress);
+      const rec = ladderRecord(ladderProgress);
+      sub = won
+        ? `You beat ${rival.name} (${rival.style}) · Ladder W ${rec.w}–L ${rec.l} · Next: ${next.rival.name}`
+        : `${rival.name} (${rival.style}) holds the ladder · W ${rec.w}–L ${rec.l} · Rematch or drill`;
+      say(match, sub);
+      statusEl.textContent = sub;
+    }
     banner = {
       title: `${TEAMS[match.winner].name} WINS ${totalScore(match, match.winner)}—${totalScore(match, 1 - match.winner)}`,
-      sub: 'Eight ends of guards, takeouts and hammer pressure. New match?',
+      sub,
       colour: TEAMS[match.winner].colour,
     };
     bannerTimer = 999;
     audio.crowdCheer(true);
   } else {
     banner = {
-      title: `END ${match.end}`,
+      title: endLabel(match).replace('/8', ''),
       sub: `${TEAMS[match.hammer].name} holds the hammer · ${TEAMS[1 - match.hammer].name} throws first`,
       colour: TEAMS[match.hammer].colour,
     };
@@ -187,14 +263,16 @@ function maybeStartAiTurn() {
 
 function takeAiTurn() {
   const team = currentTeam(match);
+  const rival = match.mode === 'ai' && match.rivalId ? rivalById(match.rivalId) : null;
   aiPlan = chooseShot(match.stones, team, match.difficulty,
-    stonesLeft(match, team), match.hammer === team, rng);
+    stonesLeft(match, team), match.hammer === team, rng, rival);
   aim = {
     aimY: aiPlan.aimY, weight: speedToWeight(aiPlan.speed),
     spin: aiPlan.spin, shotType: aiPlan.kind === 'hit-and-roll' || aiPlan.kind === 'freeze'
       ? 'takeout' : aiPlan.kind,
   };
-  say(match, `${TEAMS[team].name} skip calls: ${aiPlan.label}.`);
+  say(match, rival ? `${rival.name} calls: ${aiPlan.label}.`
+    : `${TEAMS[team].name} skip calls: ${aiPlan.label}.`);
   predictionDirty = true;
   aiTimer = -0.85; // negative counts down to the actual release
 }
@@ -211,6 +289,7 @@ function sweepingNow() {
 }
 
 function update(dt) {
+  if (frozenShot) { time = 2.0; return; } // deterministic screenshot frame
   time += dt;
   shoutCooldown = Math.max(0, shoutCooldown - dt);
   if (bannerTimer > 0 && bannerTimer < 900) {
@@ -222,16 +301,27 @@ function update(dt) {
     p.life -= dt * 1.6;
   }
   particles = particles.filter((p) => p.life > 0);
-  if (frozenShot) return;
+  if (impact) {
+    impact.age += dt * 2.2;
+    if (impact.age >= 1) impact = null;
+  }
+  // Ghost replay playback runs over the live sheet at a brisk 1.35x and
+  // holds the final frame briefly before fading out.
+  if (replayPlayback) {
+    replayPlayback.t += dt * 1.35;
+    if (replayPlayback.t > ghostReplay.duration + 0.7) replayPlayback = null;
+  }
 
-  if (match.phase === 'aim' && !isHumanTurn(match)) {
+  // The ladder board pauses the match behind it: no AI release, no end
+  // closing while the player is choosing a rival.
+  if (screen !== 'ladder' && match.phase === 'aim' && !isHumanTurn(match)) {
     if (aiTimer > 0) { aiTimer -= dt; if (aiTimer <= 0) takeAiTurn(); }
     else if (aiTimer < 0) {
       aiTimer += dt;
       if (aiTimer >= 0) releaseStone({ aimY: aiPlan.aimY, speed: aiPlan.speed, spin: aiPlan.spin, kind: aiPlan.kind });
     }
   }
-  if (match.phase === 'endDone') {
+  if (match.phase === 'endDone' && screen === 'match') {
     endTimer -= dt;
     if (endTimer <= 0) closeEnd();
   }
@@ -247,6 +337,7 @@ function update(dt) {
       const events = stepStones(match.stones, h, sweeping);
       for (const ev of events) {
         audio.clack(ev.impact);
+        impact = { x: ev.x, y: ev.y, age: 0 };
         for (let i = 0; i < 12; i++) {
           const a = rng() * Math.PI * 2, sp = 0.4 + rng() * 1.1;
           particles.push({
@@ -273,12 +364,18 @@ function update(dt) {
         s.out = true; s.moving = false;
       }
     }
+    ghostReplay.record(time, match.stones);
     if (!anyMoving(match.stones)) settleShot();
   }
 
   // Broadcast camera: full sheet to aim, push in as the stone travels.
+  // Ghost replay pulls back to the full sheet wherever it was started
+  // (endDone/matchDone sit in the house close-up, where the ghost would
+  // otherwise slide in from off-screen at the hack).
   let target = AIM_CAM;
-  if (match.phase === 'sliding' && delivered) {
+  if (replayPlayback) {
+    target = AIM_CAM;
+  } else if (match.phase === 'sliding' && delivered) {
     const t = Math.min(1, Math.max(0, (delivered.x + 15) / 13));
     const ease = t * t * (3 - 2 * t);
     target = {
@@ -289,7 +386,7 @@ function update(dt) {
   } else if (match.phase === 'endDone' || match.phase === 'matchDone') {
     target = HOUSE_CAM;
   }
-  const k = 1 - Math.exp(-dt * 2.6);
+  const k = 1 - Math.exp(-dt * (replayPlayback ? 4.4 : 2.6));
   camera.cx += (target.cx - camera.cx) * k;
   camera.cy += (target.cy - camera.cy) * k;
   camera.scale += (target.scale - camera.scale) * k;
@@ -298,13 +395,20 @@ function update(dt) {
 
 function shotInfo() {
   const m = match;
+  if (screen === 'drills' && drillSession) {
+    const drill = CALLED_SHOT_DRILLS[drillSession.index];
+    if (drillSession.awaiting && drillSession.lastResult) {
+      return { headline: drillSession.lastResult.headline, detail: drillSession.lastResult.detail };
+    }
+    return { headline: `CALLED SHOT: ${drill.name}`, detail: drill.gradeHint };
+  }
   const shot = shotStone(m.stones);
   const countingText = shot.team === null ? 'House empty — first counter takes shot.'
     : `${TEAMS[shot.team].name} counts ${shot.count} · hammer ${TEAMS[m.hammer].name}`;
   if (m.phase === 'matchDone') {
     return { headline: `${TEAMS[m.winner].name} WINS THE MATCH`, detail: countingText };
   }
-  if (m.phase === 'endDone') return { headline: `END ${m.end} COMPLETE`, detail: countingText };
+  if (m.phase === 'endDone') return { headline: `${m.end > 8 ? 'EXTRA END' : `END ${m.end}`} COMPLETE`, detail: countingText };
   const team = currentTeam(m) ?? 0;
   if (m.phase === 'sliding') {
     const speed = delivered ? Math.hypot(delivered.vx, delivered.vy) : 0;
@@ -327,22 +431,87 @@ function frame(now) {
   drawFrame(ctx, {
     match, aim: { ...aim, speed: weightToSpeed(aim.weight) },
     camera, delivered, sweeping: sweepingNow(),
-    trail, replayTrail, particles, banner, time,
-    humanTurn: isHumanTurn(match),
+    trail, replayTrail, particles, impact, banner, time,
+    humanTurn: screen === 'drills' ? match.phase === 'aim'
+      : screen === 'ladder' ? false : isHumanTurn(match),
     predictedPath,
     countingIds: scoreEnd(match.stones).counting,
     shotInfo: shotInfo(),
+    drill: screen === 'drills' && drillSession ? {
+      drill: CALLED_SHOT_DRILLS[drillSession.index],
+      drills: CALLED_SHOT_DRILLS,
+      index: drillSession.index,
+      count: CALLED_SHOT_DRILLS.length,
+      progress: drillProgress,
+      totalStars: totalDrillStars(drillProgress),
+      maxStars: DRILL_MAX_STARS,
+      attempts: drillSession.attempts,
+      lastResult: drillSession.lastResult,
+      awaiting: drillSession.awaiting,
+    } : null,
+    drillStars: totalDrillStars(drillProgress),
+    ladder: {
+      open: screen === 'ladder',
+      rivals: RIVAL_SKIPS,
+      tiers: LADDER_TIERS,
+      progress: ladderProgress,
+      record: ladderRecord(ladderProgress),
+      next: nextRival(ladderProgress),
+      current: match.mode === 'ai' && match.rivalId ? rivalById(match.rivalId) : null,
+    },
+    replayAvailable: ghostReplay.hasRecording || !!frozenGhost,
+    ghost: frozenGhost ?? (replayPlayback ? ghostReplay.sampleAt(replayPlayback.t) : null),
+    ghostPath: frozenGhost?.path ?? (replayPlayback ? ghostReplay.deliveredPath() : []),
   });
   requestAnimationFrame(frame);
 }
 
 // ------------------------------------------------------------ input wiring
-function resetMatch(mode = match.mode, difficulty = match.difficulty) {
-  match = newMatch(mode, difficulty);
-  delivered = null; trail = []; replayTrail = []; particles = [];
+/**
+ * Stop everything transient before a reset / screen exit: continuous
+ * audio beds, sweep hold, replay playback, and any in-progress ghost
+ * recording (a partial delivery must never leak into the next match).
+ * `clearReplay` also drops a finished recording (new match); leaving
+ * drills keeps the finished drill throw replayable back in the match.
+ */
+function stopTransient(clearReplay = false) {
+  audio.stopBeds();
+  sweepHeld = false;
+  replayPlayback = null;
+  if (clearReplay || ghostReplay.recording) ghostReplay.cancel();
+  aiPlan = null;
+  guardSnap = null;
+  impact = null;
+  particles = [];
+}
+
+/** Resume timers for a match restored from behind drills/ladder. */
+function resumeMatch() {
+  if (match.phase === 'aim') maybeStartAiTurn();
+  else if (match.phase === 'endDone') endTimer = Math.max(endTimer, 1.6);
+}
+
+function resetMatch(mode = 'ai', rivalId = null) {
+  stopTransient(true);
+  screen = 'match'; savedMatch = null; drillSession = null;
+  const rival = mode === 'ai'
+    ? rivalById(rivalId ?? nextRival(ladderProgress).rival.id) : null;
+  match = newMatch(mode, rival ? rival.difficulty : 1);
+  match.rivalId = rival?.id ?? null;
+  ladderRecorded = false;
+  if (rival) {
+    match.commentary = [
+      `${rival.name} — ${rival.style}. ${rival.blurb}`,
+      'Teal holds the hammer in end 1. You chase.',
+    ];
+  }
+  delivered = null; trail = []; replayTrail = [];
+  aiTimer = 0; endTimer = 0;
   banner = {
     title: 'HURRY HARD!',
-    sub: `End 1 of 8 · ${TEAMS[match.hammer].name} holds the hammer`,
+    sub: rival
+      ? `End 1 of 8 · vs ${rival.name} (${rival.style}) · hammer TEAL`
+      : `End 1 of 8 · ${TEAMS[match.hammer].name} holds the hammer`,
     colour: '#f59e0b',
   };
   bannerTimer = 2.6;
@@ -350,38 +519,204 @@ function resetMatch(mode = match.mode, difficulty = match.difficulty) {
   applyShotPreset('draw');
   maybeStartAiTurn();
   predictionDirty = true;
+  statusEl.textContent = rival
+    ? `New match against ${rival.name}, ${rival.style}.`
+    : 'New two-player match.';
+}
+
+// ------------------------------------------------------------ drills + replay
+function setupDrill(index, preserve = false) {
+  const drill = CALLED_SHOT_DRILLS[index];
+  const keep = savedMatch ?? match;
+  const arena = newMatch('ai', keep.difficulty);
+  // Keep the match context in the top bug: same end, score and hammer.
+  arena.end = keep.end;
+  arena.scores = keep.scores.map((row) => [...row]);
+  arena.hammer = keep.hammer;
+  arena.rivalId = keep.rivalId ?? null;
+  arena.commentary = [...keep.commentary];
+  // Thrown counts put AMBER to throw with the free-guard rule already
+  // lifted, so takeout/freeze drills grade the shot, not the rulebook.
+  arena.thrown = arena.hammer === 1 ? [2, 2] : [2, 3];
+  arena.stones = drill.setup.map((s) => makeStone(s.team, s.x, s.y, 1));
+  match = arena;
+  drillSession = {
+    index,
+    attempts: preserve ? (drillSession?.attempts ?? 0) : 0,
+    lastResult: preserve ? (drillSession?.lastResult ?? null) : null,
+    awaiting: false,
+    setupIds: arena.stones.map((s) => s.id),
+  };
+  aim = {
+    aimY: drill.aim.aimY, weight: speedToWeight(drill.aim.speed),
+    spin: drill.aim.spin, shotType: drill.aim.shotType,
+  };
+  delivered = null; trail = [];
+  stopTransient();
+  camera = { ...AIM_CAM };
+  banner = {
+    title: `CALLED SHOT — ${drill.name}`,
+    sub: drill.call,
+    colour: '#ffd166',
+  };
+  bannerTimer = 3.2;
+  statusEl.textContent = `Drill ${index + 1}: ${drill.call}. ${drill.gradeHint}`;
+  predictionDirty = true;
+}
+
+function enterDrills() {
+  if (screen === 'drills' || match.phase === 'sliding') return;
+  savedMatch = match;
+  screen = 'drills';
+  setupDrill(firstUnfinishedDrill(drillProgress));
+  audio.uiClick();
+}
+
+function exitDrills() {
+  if (screen !== 'drills') return;
+  // Leaving mid-slide: silence the beds and cancel the partial ghost
+  // recording; a finished drill throw stays replayable in the match.
+  stopTransient();
+  match = savedMatch ?? newMatch('ai', 1);
+  savedMatch = null; drillSession = null; screen = 'match';
+  delivered = null; trail = [];
+  banner = null;
+  camera = { ...AIM_CAM };
+  applyShotPreset('draw');
+  resumeMatch();
+  predictionDirty = true;
+  audio.uiClick();
+}
+
+// ------------------------------------------------------------ rival ladder
+function enterLadder() {
+  if (screen === 'ladder' || match.phase === 'sliding') return;
+  if (screen === 'match') savedMatch = match;
+  screen = 'ladder';
+  replayPlayback = null;
+  banner = null;
+  statusEl.textContent = `Rival ladder. Next up: ${nextRival(ladderProgress).rival.name}.`;
+  audio.uiClick();
+}
+
+function exitLadder() {
+  if (screen !== 'ladder') return;
+  stopTransient();
+  match = savedMatch ?? match;
+  savedMatch = null; screen = 'match';
+  banner = null;
+  camera = { ...AIM_CAM };
+  applyShotPreset('draw');
+  resumeMatch();
+  predictionDirty = true;
+  audio.uiClick();
+}
+
+function selectRival(index) {
+  const rival = RIVAL_SKIPS[index];
+  if (!rival || match.phase === 'sliding') return;
+  if (!isUnlocked(ladderProgress, rival.id)) {
+    statusEl.textContent = `${rival.name} is locked — beat ${nextRival(ladderProgress).rival.name} first.`;
+    return;
+  }
+  resetMatch('ai', rival.id);
+  audio.uiClick();
+}
+
+function startReplay() {
+  if (!ghostReplay.hasRecording || match.phase === 'sliding') return;
+  replayPlayback = { t: 0 };
+  audio.uiClick();
+  statusEl.textContent = `Ghost replay: ${ghostReplay.label}.`;
+}
+
+/**
+ * The one aim guard for every aim input (mouse line, weight drag, shot
+ * type, turn, keys): only while actually aiming, on a human turn, on the
+ * match/drill screen — never while sliding, on the AI's turn, between
+ * ends, or behind the ladder board.
+ */
+function canAim() {
+  if (frozenShot || match.phase !== 'aim') return false;
+  if (screen === 'drills') return true;
+  return screen === 'match' && isHumanTurn(match);
 }
 
 attachInput(canvas, {
   onFirstGesture: () => audio.initAudio(),
   isSliding: () => match.phase === 'sliding',
   onAim: (x, y) => {
-    if (match.phase !== 'aim' || !isHumanTurn(match) || frozenShot) return;
+    if (!canAim()) return;
     const [, wy] = screenToWorld(camera, x, y);
     aim.aimY = Math.max(-2.3, Math.min(2.3, wy));
     predictionDirty = true;
   },
-  onWeight: (w) => { aim.weight = w; predictionDirty = true; },
-  onShotType: (type) => { if (isHumanTurn(match)) { applyShotPreset(type); audio.uiClick(); } },
+  onWeight: (w) => { if (!canAim()) return; aim.weight = w; predictionDirty = true; },
+  onShotType: (type) => { if (canAim()) { applyShotPreset(type); audio.uiClick(); } },
   onTurn: () => {
+    if (!canAim()) return;
     aim.spin *= -1;
     aim.aimY *= -1;
     predictionDirty = true;
     audio.uiClick();
   },
   onRelease: () => {
-    if (match.phase === 'aim' && isHumanTurn(match) && !frozenShot) {
+    if (screen === 'ladder') {
+      // The big button challenges the next rival up the ladder.
+      selectRival(nextRival(ladderProgress).index);
+      return;
+    }
+    if (screen === 'drills' && drillSession?.awaiting) {
+      setupDrill((drillSession.index + 1) % CALLED_SHOT_DRILLS.length);
+      audio.uiClick();
+      return;
+    }
+    if (canAim()) {
       releaseStone({ aimY: aim.aimY, speed: weightToSpeed(aim.weight), spin: aim.spin, kind: aim.shotType });
     }
   },
   onSweep: (on) => { sweepHeld = on; },
   onMode: (mode) => { resetMatch(mode); audio.uiClick(); },
-  onDifficulty: () => { resetMatch(match.mode, (match.difficulty + 1) % 3); audio.uiClick(); },
-  onNewMatch: () => { resetMatch(); audio.uiClick(); },
+  onLadder: () => enterLadder(),
+  onNewMatch: () => { resetMatch(match.mode, match.rivalId); audio.uiClick(); },
+  isDrill: () => screen === 'drills',
+  onDrills: () => enterDrills(),
+  onReplay: () => startReplay(),
+  onDrillSelect: (i) => {
+    if (match.phase !== 'sliding') { setupDrill(i); audio.uiClick(); }
+  },
+  onDrillRetry: () => {
+    if (match.phase !== 'sliding') { setupDrill(drillSession.index, true); audio.uiClick(); }
+  },
+  onDrillNext: () => {
+    if (match.phase !== 'sliding') {
+      setupDrill((drillSession.index + 1) % CALLED_SHOT_DRILLS.length);
+      audio.uiClick();
+    }
+  },
+  onDrillExit: () => exitDrills(),
+  isLadder: () => screen === 'ladder',
+  onLadderSelect: (i) => selectRival(i),
+  onLadderBack: () => exitLadder(),
   onKey: (key) => {
     if (key === 'm') { audio.setMuted(!audio.isMuted()); return; }
-    if (key === 'r') { resetMatch(); return; }
-    if (match.phase !== 'aim' || !isHumanTurn(match)) return;
+    if (key === 'g') { if (screen === 'drills') exitDrills(); else enterDrills(); return; }
+    if (key === 'l') {
+      if (screen === 'ladder') exitLadder();
+      else { if (screen === 'drills') exitDrills(); enterLadder(); }
+      return;
+    }
+    if (key === 'p') { startReplay(); return; }
+    if (key === 'r') {
+      if (screen === 'drills') { if (match.phase !== 'sliding') setupDrill(drillSession.index, true); }
+      else if (screen === 'match') resetMatch(match.mode, match.rivalId);
+      return;
+    }
+    if (key === 'n' && screen === 'drills' && match.phase !== 'sliding') {
+      setupDrill((drillSession.index + 1) % CALLED_SHOT_DRILLS.length);
+      return;
+    }
+    if (!canAim()) return;
     if (key === 'a') aim.aimY = Math.max(-2.3, aim.aimY - 0.06);
     else if (key === 'd') aim.aimY = Math.min(2.3, aim.aimY + 0.06);
     else if (key === 'w') aim.weight = Math.min(1, aim.weight + 0.02);
@@ -405,11 +740,24 @@ if (frozenShot) {
   delivered = shot.delivered;
   sweepHeld = shot.sweeping;
   trail = shot.trail;
+  replayTrail = shot.replayTrail ?? [];
   banner = shot.banner;
   bannerTimer = 999;
   particles = shot.particles;
+  impact = shot.impact ?? null;
+  // Staged progress is identical in every screenshot: the cover's
+  // DRILLS star count and ladder W-L match the drills shot's board.
+  if (shot.drillProgress) drillProgress = shot.drillProgress;
+  if (shot.ladderProgress) ladderProgress = shot.ladderProgress;
+  if (shot.drill) {
+    screen = 'drills';
+    savedMatch = shot.match;
+    drillSession = shot.drill.session;
+    drillProgress = shot.drill.progress;
+  }
+  frozenGhost = shot.ghost ?? null;
   refreshPrediction();
 } else {
-  resetMatch('ai', 1);
+  resetMatch('ai');
 }
 requestAnimationFrame(frame);

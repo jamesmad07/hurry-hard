@@ -24,6 +24,7 @@ export function newMatch(mode = 'ai', difficulty = 1) {
     lastShot: null,             // description of the previous delivery
     winner: null,
     extraEnds: 0,
+    rivalId: null,              // ladder.js rival skip id in 'ai' mode
   };
 }
 
@@ -35,6 +36,19 @@ export function currentTeam(m) {
   return total % 2 === 0 ? first : m.hammer;
 }
 export function stonesLeft(m, team) { return STONES_PER_END - m.thrown[team]; }
+
+/**
+ * Broadcast label for the current end. A tied match goes past end 8, and
+ * that end is an EXTRA END (EXTRA END 2, ...), never a second "END 8/8".
+ */
+export function endLabel(m) {
+  if (m.phase === 'matchDone') return 'FINAL';
+  if (m.end > ENDS_IN_MATCH) {
+    const n = m.end - ENDS_IN_MATCH;
+    return n > 1 ? `EXTRA END ${n}` : 'EXTRA END';
+  }
+  return `END ${m.end}/${ENDS_IN_MATCH}`;
+}
 export function totalScore(m, team) {
   return m.scores.reduce((sum, e) => sum + e[team], 0);
 }
@@ -87,9 +101,10 @@ export function finishEnd(m) {
   const row = [0, 0];
   if (result.team !== null) row[result.team] = result.points;
   m.scores.push(row);
+  const endName = m.end > ENDS_IN_MATCH ? 'the extra end' : `end ${m.end}`;
   const summary = result.team === null
-    ? `End ${m.end} blanked — hammer stays with ${TEAMS[m.hammer].name}.`
-    : `${TEAMS[result.team].name} scores ${result.points} in end ${m.end}.`;
+    ? `${endName[0].toUpperCase()}${endName.slice(1)} blanked — hammer stays with ${TEAMS[m.hammer].name}.`
+    : `${TEAMS[result.team].name} scores ${result.points} in ${endName}.`;
   if (result.team !== null) m.hammer = 1 - result.team;
   const played = m.scores.length;
   const totals = [totalScore(m, 0), totalScore(m, 1)];

@@ -1,6 +1,8 @@
 // input.js — mouse and keyboard. Aim with the mouse over the sheet (the
 // skip's broom follows you), drag the weight meter, click RELEASE, then
-// hold SPACE or the mouse to sweep. Keys mirror everything.
+// hold SPACE or the mouse to sweep. The panel also opens the rival skip
+// ladder, the called-shot drill board and ghost replay. Keys mirror
+// everything.
 import { uiRects, VIEW, W, H } from './render.js';
 
 function inside(r, x, y) {
@@ -10,7 +12,11 @@ function inside(r, x, y) {
 /**
  * Wire input to the game. `handlers` supplies: onAim(x,y), onWeight(w),
  * onShotType(type), onTurn(), onRelease(), onSweep(on), onMode(mode),
- * onDifficulty(), onNewMatch(), onKey(key), onFirstGesture().
+ * onLadder(), onNewMatch(), onKey(key), onFirstGesture(), plus the
+ * drill-board handlers isDrill(), onDrills(), onReplay(),
+ * onDrillSelect(i), onDrillRetry(), onDrillNext(), onDrillExit(), plus
+ * the ladder-board handlers isLadder(), onLadder(), onLadderSelect(i),
+ * onLadderBack().
  */
 export function attachInput(canvas, handlers) {
   const rects = uiRects();
@@ -48,10 +54,29 @@ export function attachInput(canvas, handlers) {
       handlers.onWeight(weightFromX(x));
       return;
     }
-    if (inside(rects.mode_ai, x, y)) { handlers.onMode('ai'); return; }
-    if (inside(rects.mode_2p, x, y)) { handlers.onMode('2p'); return; }
-    if (inside(rects.diff, x, y)) { handlers.onDifficulty(); return; }
-    if (inside(rects.new_match, x, y)) { handlers.onNewMatch(); return; }
+    if (handlers.isLadder?.()) {
+      for (let i = 0; i < 6; i++) {
+        if (inside(rects['ladder_' + i], x, y)) { handlers.onLadderSelect(i); return; }
+      }
+      if (inside(rects.ladder_back, x, y)) { handlers.onLadderBack(); return; }
+      if (inside(rects.ladder_replay, x, y)) { handlers.onReplay(); return; }
+      if (inside(rects.ladder_drills, x, y)) { handlers.onDrills(); return; }
+    } else if (handlers.isDrill?.()) {
+      for (let i = 0; i < 6; i++) {
+        if (inside(rects['drill_' + i], x, y)) { handlers.onDrillSelect(i); return; }
+      }
+      if (inside(rects.drill_retry, x, y)) { handlers.onDrillRetry(); return; }
+      if (inside(rects.drill_next, x, y)) { handlers.onDrillNext(); return; }
+      if (inside(rects.drill_replay, x, y)) { handlers.onReplay(); return; }
+      if (inside(rects.drill_exit, x, y)) { handlers.onDrillExit(); return; }
+    } else {
+      if (inside(rects.drills, x, y)) { handlers.onDrills(); return; }
+      if (inside(rects.replay, x, y)) { handlers.onReplay(); return; }
+      if (inside(rects.mode_ai, x, y)) { handlers.onMode('ai'); return; }
+      if (inside(rects.mode_2p, x, y)) { handlers.onMode('2p'); return; }
+      if (inside(rects.ladder, x, y)) { handlers.onLadder(); return; }
+      if (inside(rects.new_match, x, y)) { handlers.onNewMatch(); return; }
+    }
     if (inside(rects.release, x, y)) {
       if (handlers.isSliding()) { mouseSweeping = true; handlers.onSweep(true); }
       else handlers.onRelease();

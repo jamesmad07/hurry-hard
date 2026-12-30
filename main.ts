@@ -1,4 +1,4 @@
-// HURRY HARD! — Sweep, Guard, Takeout: 8-End Curling vs AI.
+// HURRY HARD! — Rival Skip Ladder, Called-Shot Drills & Ghost Replay (8-End Curling vs AI).
 // Hand-in program (Node 22, standard library only): copies the static game
 // in game/ and the screenshots in screenshots/ to /output (or
 // MAKEFUN_OUTPUT_DIR outside the grader) and writes dossier.json with the

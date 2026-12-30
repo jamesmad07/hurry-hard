@@ -47,6 +47,16 @@ export function setSweeping(on) {
   sweepGain.gain.setTargetAtTime(on ? 0.16 : 0, ctx.currentTime, 0.05);
 }
 
+/**
+ * Silence the continuous beds at once. Resetting or leaving a screen
+ * mid-slide must not leave stone rumble / broom swish droning over the
+ * next match; one-shot sounds (clacks, cheers) finish on their own.
+ */
+export function stopBeds() {
+  setRumble(0);
+  setSweeping(false);
+}
+
 /** Granite on granite. impact is the closing speed in m/s. */
 export function clack(impact) {
   if (!ctx) return;
