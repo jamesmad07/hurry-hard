@@ -1,23 +1,25 @@
-// shots.js — deterministic screenshot states (?shot=cover|aim|sweep|drills).
+// shots.js — deterministic screenshot states (?shot=cover|aim|sweep|season).
 // Each is a real game position built from the same state the game plays
 // with, framed at a different scale and moment so the contact sheet tells
 // four different stories: cover is the last stone of end 8 entering the
-// house between the guards with both sweepers on it, the rival-ladder
-// card showing NEXT RIVAL INGRID SOL at W 2–L 1; aim is the full sheet
-// with the curling prediction line, landing ring and the previous stone's
-// ghost lane; sweep is a takeout close-up just after granite contact, the
-// struck stone flying out through the impact ring; drills pulls wide for
-// the called-shot drill board — freeze target rings on the ice, stars
-// earned, and the ghost replay of the last throw mid-lane. Every shot
-// keeps the sheet from above, the house, both teams' stones, a brush lane
-// and the END / HAMMER / score bug in frame, and every shot stages the
-// SAME progress — drills ★10/18 and ladder W 2–L 1 with two rivals
-// beaten — so the cover's DRILLS ★10 and ladder card agree with the
-// drills board instead of contradicting it.
+// house between the guards with both big sweepers clear of the granite,
+// at the Aurora Dome (stop 3 of the season tour) with the season card
+// showing venue ice bars, NEXT RIVAL INGRID SOL at W 2–L 1 and 7/12
+// medals; aim is the full sheet with the curling prediction line,
+// landing ring and the previous stone's ghost lane; sweep is a takeout
+// close-up just after granite contact, the struck stone flying out
+// through the impact ring; season pulls wide for the season tour map —
+// six venue stops with mini sheets, ice speed/curl bars and lock states,
+// the achievement medal row, and a live delivery on the Aurora ice.
+// Every shot keeps the sheet from above, the house, both teams' stones,
+// a brush lane and the END / HAMMER / score bug in frame, and every
+// shot stages the SAME progress — drills ★10/18, ladder W 2–L 1, seven
+// medals — so no panel contradicts another.
 import { makeStone } from './physics.js';
 import { newMatch } from './state.js';
 import { CALLED_SHOT_DRILLS, newDrillProgress } from './drills.js';
 import { newLadderProgress } from './ladder.js';
+import { achievementById } from './achievements.js';
 
 /** Staged drill progress, identical in all four screenshots: ★10/18. */
 function stagedDrillProgress() {
@@ -64,12 +66,23 @@ function base(end, hammer, scores, thrown) {
   const m = newMatch('ai', 1);
   m.end = end; m.hammer = hammer; m.scores = scores; m.thrown = thrown;
   m.rivalId = 'ingrid-sol'; // the staged next rival, in every shot
+  m.venueId = 'aurora-dome'; // her home rink: stop 3 of the season tour
   return m;
+}
+/** Staged medals, identical in all four screenshots: 7 of 12 earned. */
+function stagedAchievements() {
+  return {
+    unlocked: ['first-counter', 'button-kiss', 'guard-wall',
+      'takeout-artist', 'sweep-hero', 'double', 'ladder-climber'],
+  };
 }
 function staged() {
   return {
     drillProgress: stagedDrillProgress(),
     ladderProgress: stagedLadderProgress(),
+    achievementProgress: stagedAchievements(),
+    latestAchievement: achievementById('ladder-climber'),
+    telemetry: { releaseSpeed: 6.4, curlDrift: 0.58, sweepSeconds: 2.3, carry: 19.8 },
   };
 }
 
@@ -82,18 +95,18 @@ export function buildShot(name) {
     place(m, 1, 0.18, 0.22, 0.7);    // teal shot stone on the button
     place(m, 1, -0.52, -0.68, -0.4); // teal second counter
     place(m, 0, 0.78, -0.42, 1.9);   // amber counter, back of house
-    place(m, 0, -0.8, 1.0, 2.6);     // amber top house
+    place(m, 0, -0.45, 1.28, 2.6);   // amber top house, clear of sweepers
     place(m, 1, 1.18, 0.78, -1.8);   // teal back house
     place(m, 0, -2.85, 0.98, 0.3);   // amber corner guard
     place(m, 1, -3.05, -0.82, -2.2); // teal centre guard
     place(m, 1, -1.95, 1.58, 1.2);   // teal wide guard
     const delivered = place(m, 0, -2.12, 0.08, 2.4);
     delivered.vx = 2.35; delivered.vy = -0.1; delivered.moving = true; delivered.delivered = true;
-    m.commentary = ['Last stone of the match — draw it between the guards!',
+    m.commentary = ['Aurora Dome, last stone — draw it between the guards!',
       'Teal counts two. Amber needs two to win, one to tie.'];
     return {
       match: m, delivered, sweeping: true,
-      camera: { cx: -1.25, cy: 0, scale: 88 },
+      camera: { cx: -1.2, cy: 0, scale: 90 },
       trail: curvedTrail(-9.5, -0.9, -2.12, 0.08, -0.55),
       banner: { title: 'LAST STONE — END 8', sub: 'AMBER 5 · TEAL 6 — draw for the win', colour: '#f59e0b' },
       aim: { aimY: -0.45, weight: 0.42, spin: 1, shotType: 'draw' },
@@ -139,7 +152,7 @@ export function buildShot(name) {
     place(m, 1, -0.95, 1.05, -2.4);
     place(m, 0, -2.8, -0.55, 1.1);   // amber guard
     place(m, 1, 1.45, -0.95, -0.9);
-    const delivered = place(m, 0, -0.95, 0.02, 2.9);
+    const delivered = place(m, 0, -1.72, 0.02, 2.9);
     delivered.vx = 3.4; delivered.vy = 0.05; delivered.moving = true; delivered.delivered = true;
     m.commentary = ['Takeout weight — sweep it straight onto the nose!',
       'Teal sat shot. Amber is removing it.'];
@@ -154,14 +167,47 @@ export function buildShot(name) {
     }
     return {
       match: m, delivered, sweeping: true,
-      camera: { cx: -0.1, cy: 0.15, scale: 112 },
-      trail: curvedTrail(-8.5, -0.4, -0.95, 0.02, -0.3),
+      camera: { cx: -0.25, cy: 0.1, scale: 104 },
+      trail: curvedTrail(-8.5, -0.4, -1.72, 0.02, -0.3),
       banner: { title: 'TAKEOUT!', sub: 'Shot stone removed — hammer TEAL', colour: '#14b8a6' },
       aim: { aimY: -0.1, weight: 0.78, spin: 1, shotType: 'takeout' },
       ...staged(),
       countingIds: [],
       impact: { x: 0.08, y: -0.14, age: 0.22 },
       particles,
+    };
+  }
+  if (name === 'season') {
+    // End 5 at the Aurora Dome, Amber up 4-3 with hammer, a draw sliding
+    // between the guards — and the season tour map open: six venue stops
+    // with mini sheets and ice bars, two beaten, Aurora next, three
+    // locked, seven medals earned under the map.
+    const m = base(5, 0, [[0, 2], [2, 0], [0, 1], [2, 0]], [6, 7]);
+    m.phase = 'sliding';
+    place(m, 1, 0.22, -0.3, 0.7);    // teal counter
+    place(m, 0, -0.62, 0.55, 1.9);   // amber counter
+    place(m, 0, 0.95, 0.72, 2.6);    // amber back house
+    place(m, 1, -1.15, -1.05, -0.4); // teal top house
+    place(m, 0, -2.75, 1.05, 0.3);   // amber corner guard
+    place(m, 1, -2.95, -0.95, -2.2); // teal centre guard
+    const delivered = place(m, 0, -4.7, 0.12, 2.4);
+    delivered.vx = 2.6; delivered.vy = -0.08; delivered.moving = true; delivered.delivered = true;
+    m.commentary = ['Season tour stop 3: Aurora Dome, big-curl ice.',
+      'Beat Ingrid Sol here to unlock Foundry Hall.'];
+    return {
+      match: m, delivered, sweeping: true,
+      camera: { cx: -1.7, cy: 0, scale: 74 },
+      trail: curvedTrail(-11.5, -1.0, -4.7, 0.12, -0.6),
+      banner: {
+        title: 'SEASON TOUR — AURORA DOME',
+        sub: 'Stop 3 of 6 · big-curl ice · vs Ingrid Sol',
+        colour: '#a78bfa',
+      },
+      aim: { aimY: -0.45, weight: 0.42, spin: 1, shotType: 'draw' },
+      ...staged(),
+      season: true,
+      countingIds: [m.stones[0].id],
+      particles: [],
     };
   }
   // drills: end 4, 3-3, hammer TEAL in the bug — and the called-shot

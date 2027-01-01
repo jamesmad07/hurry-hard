@@ -25,6 +25,7 @@ export function newMatch(mode = 'ai', difficulty = 1) {
     winner: null,
     extraEnds: 0,
     rivalId: null,              // ladder.js rival skip id in 'ai' mode
+    venueId: null,              // season.js venue whose ice this match is on
   };
 }
 

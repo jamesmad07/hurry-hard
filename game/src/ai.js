@@ -6,7 +6,7 @@
 // profile from ladder.js (guard/draw/freeze/takeout appetite, opening
 // book weight, noise and call randomness) gives each named skip on the
 // rival ladder a calling style the shot search actually obeys.
-import { SHEET, simulateShot, scoreEnd, distToButton, inHouse, expectedCurl } from './physics.js';
+import { SHEET, simulateShot, scoreEnd, distToButton, inHouse, expectedCurl, speedForStopDistance } from './physics.js';
 
 /**
  * Evaluate a stone layout from `team`'s point of view. Counting stones and
@@ -39,7 +39,9 @@ export function evaluatePosition(stones, team) {
 function drawCandidate(targetX, targetY, spin, extraSpeed = 0) {
   // Aim off against the curl so the stone bends onto the target.
   const dist = targetX - SHEET.hackX;
-  const speed = Math.sqrt(2 * 1.0 * dist) + extraSpeed;
+  // Venue ice: draw weight follows the sheet under the stone, so a fast
+  // rink gets a softer hand and heavy ice gets more weight.
+  const speed = speedForStopDistance(dist) + extraSpeed;
   const curl = expectedCurl(Math.max(speed, 4.5), spin);
   return { aimY: targetY - curl, speed, spin, kind: 'draw' };
 }

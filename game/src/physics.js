@@ -26,6 +26,23 @@ export const ICE = {
   stopSpeed: 0.035,    // below this a stone is at rest
 };
 
+/** The neutral club ice drills and QA are calibrated on. */
+export const BASELINE_ICE = { ...ICE };
+
+/**
+ * Apply a venue's ice profile (season.js): fast championship ice really
+ * does carry a draw further and bend it more, heavy hall ice really does
+ * kill weight early. Only friction/curl/sweep response change — the
+ * rules geometry never does. Pass null to restore baseline ice.
+ */
+export function setIceProfile(profile) {
+  const src = profile ?? BASELINE_ICE;
+  for (const key of ['friction', 'curl', 'sweepFriction', 'sweepCurl']) {
+    if (Number.isFinite(src[key])) ICE[key] = src[key];
+  }
+  return { ...ICE };
+}
+
 let nextId = 1;
 export function makeStone(team, x, y, spin = 1) {
   return {
@@ -209,7 +226,7 @@ export function simulateShot(stones, shot, recordPath = false) {
 }
 
 /** Expected sideways curl of a draw-weight stone — used to aim off. */
-export function expectedCurl(speed = DRAW_SPEED, spin = 1) {
+export function expectedCurl(speed = speedForStopDistance(SHEET.teeX - SHEET.hackX), spin = 1) {
   const r = simulateShot([], { team: 0, aimY: 0, speed, spin });
   return r.delivered.y;
 }

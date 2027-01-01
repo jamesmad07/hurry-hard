@@ -1,3 +1,203 @@
+# STATUS — HURRY HARD! v3 season tour + visual overhaul (best-curling-game-20261228-2125)
+
+Rebuild v3 dikerjakan 2027-01-01 sore WIB di copy terpisah `entries/curling-v3/`
+(copy dari `entries/curling-v2/` tanpa `.git`). `entries/curling/` dan
+`entries/curling-v2/` TIDAK diedit. TIDAK ada push GitHub, submit/resubmit,
+fee, atau sentuhan kredensial/secret.
+
+Konteks rank resmi: submission v2 (`01a2c7bb-59f2-7650-986c-c79841458fb3`)
+blind round 2 = **488/6374, score 611876** (naik dari 682/5241 round 1).
+Deadline final 5 Jan 2027 04:25 WIB, blind round 3 cutoff 3 Jan 2027
+10:25 WIB, $100/50 tempat berbayar, gratis.
+
+**Inventaris bundle: sesi builder v3 ini WAJIB masuk bundle transkrip
+resubmit berikutnya** (semua kode baru di bawah ditulis di sesi ini),
+bersama sesi builder P0/P1/P2 v2 dan sesi koordinator/builder/peneliti/
+submit lama sesuai INSTRUKSI.md. Jangan resubmit sebelum bundle lengkap.
+
+Judul baru (jujur sesuai fitur nyata): **HURRY HARD! — Season Tour, Rival
+Ladder, Drills & Ghost Replay (8-End Curling vs AI)**
+(README, `game/index.html`, `main.ts`).
+
+## Sistem kedalaman baru (nyata, terlihat di screenshot)
+
+### 1. Season tour — 6 venue, es berbeda sungguhan (`game/src/season.js`, baru)
+
+- Enam stop, tiap rival menjaga rink kandangnya: Willow Creek Club
+  (Pippa), Harborview Arena (Dex), Aurora Dome (Ingrid), Foundry Hall
+  (Rafael), Glacier Point (Yuki), Summit Championship Rink (Astrid).
+- `ice.friction/curl/sweepFriction/sweepCurl` per venue masuk ke
+  `physics.setIceProfile()` (baru di `physics.js`, `BASELINE_ICE` untuk
+  drills/QA). Bukti QA: release sama berhenti x=2,38 di Glacier Point vs
+  x=−1,87 di Foundry Hall (selisih 4,25 m); bend 0,91 m di Summit vs
+  0,46 m di Willow Creek. Draw weight pemain (`speedForStopDistance`)
+  dan AI (`ai.js` kini memakai friction venue, bukan 1,0 hardcoded)
+  mengikuti es; prediksi aim mensimulasikan es venue.
+- Season map (panel, tombol SEASON MAP / key **T**): 6 stop dengan mini
+  sheet berpalet venue, skip kandang, bar SPEED/CURL turunan angka
+  fisika, status BEATEN ✓ / HERE ▸ / LOCKED; klik stop terbuka =
+  travel + match baru di es itu, stop terkunci ditolak dengan status.
+  Match yang berjalan dijeda di belakang board (seperti ladder).
+- Palet per venue mewarnai ulang es, ring house, boards, glow arena dan
+  sign venue — tiap stop terlihat beda rink-nya.
+- Drills tetap di es netral baseline (preset aim tidak rusak); keluar
+  drills mengembalikan es venue.
+
+### 2. Achievements — 12 medal terpicu gameplay (`game/src/achievements.js`, baru)
+
+FIRST COUNTER, BUTTON KISS (≤0,25 m), GUARD WALL (2 guard), TAKEOUT
+ARTIST (menghapus shot stone lawan), SWEEP HERO, DOUBLE, THE STEAL,
+BLANK KEEPER, EXTRA END, MATCH WINNER, LADDER CLIMBER, DRILL MASTER
+(≥12★). Dievaluasi di `main.js` dari posisi settle/end score/drill/
+ladder nyata, hanya delivery manusia AMBER. Persisten localStorage
+(guarded + sanitasi korup), toast chip emas "MEDAL EARNED" di sheet,
+baris medal di season card + season map (MEDALS x/12).
+
+### 3. Shot telemetry (di `season.js` + panel)
+
+Sesudah tiap delivery panel menampilkan release speed, curl drift
+terukur dari trail asli (jarak tegak lurus maks dari chord
+release→rest), dan detik sweeping: `TELEMETRY · release 6.4 m/s ·
+curl 0.58 m · swept 2.3s`.
+
+## Visual overhaul + pecah render (celah P2 v2 ditutup)
+
+`render.js` 1079 baris dipecah menjadi file bernama jelas, deklarasi
+pertama tiap file menamai sistemnya:
+
+- `render-stage.js` (115) — `BROADCAST_STAGE`, geometri VIEW/PANEL,
+  primitif teks/tombol, `uiRects` (termasuk rect season).
+- `render-sheet.js` (659) — arena, es, house, granite, brush lane,
+  ghost, prediksi, impact, PiP.
+- `render-figures.js` (133) — sweeper + thrower.
+- `render-hud.js` (503) — score bug, scoreboard, season card, board
+  drills/ladder/season, kontrol, banner + toast medal.
+- `render.js` (81) — komposer frame + vignette, re-export untuk
+  input/main.
+
+Perubahan visual yang terlihat:
+
+- Strip crowd titik vertikal di belakang house **dihapus** → end stand
+  berundak (tier horizontal + kepala penonton) dengan sign venue
+  menyala; stands atas/bawah berundak dengan kursi kosong sesekali.
+- Es kaya: gradasi palet venue, sheen lane memanjang, pool refleksi
+  lampu memanjang, pebble lebih rapat + sparkle, goresan skate/sweep
+  samar. House berdepth: shadow, shading gradien per ring, edge
+  highlight, tick crosshair button, angka 12/8/4 ber-shadow. Ring
+  luar house kini warna venue (Aurora = ungu, menonjol di thumbnail).
+- Batu lebih besar (radius visual ×1,14), granite speckled 40 titik,
+  bevel + running-band sheen, disc atas gradien tim, handle ber-shadow
+  dengan knob + baut tengah, shadow dua lapis.
+- Sweeper figur jauh lebih besar/jelas (cap 46→56, badan 0,92 m di
+  samping-depan batu dengan udara bersih dari granite; jaket zipper +
+  stripe, celana stride + sepatu bersol, kepala+topi+rambut, dua
+  lengan ke broom, pad lebih kecil + spray es saat sweeping). Tidak
+  lagi blob kuning menimpa batu.
+- Boards sponsor berpanel selang-seling warna venue + rail highlight +
+  shadow ke es; lighting broadcast dua pool + vignette sudut.
+- Panel kanan tidak lagi padat teks kecil: komentar 1 baris besar,
+  season card (venue + bar SPEED/CURL + next rival + pip ladder +
+  baris medal), telemetry, tombol 4 baris (DRILLS/REPLAY, SEASON MAP/
+  LADDER, VS AI/2 PLAYERS, NEW MATCH).
+
+## File berubah lain
+
+`physics.js` (`setIceProfile`/`BASELINE_ICE`, `expectedCurl` default
+mengikuti es aktif), `ai.js` (draw weight ikut friction venue),
+`state.js` (`match.venueId`), `main.js` (763→909: season screen,
+award medal, telemetry, es venue per match, pause board season),
+`input.js` (dispatch season), `shots.js` (staging konsisten + shot
+season), `README.md`, `game/index.html`, `main.ts`, `shots.json`,
+`tools/qa-season.mjs` (baru), 4 screenshot (4-drills diganti
+4-season; shot drills tetap ada di kode untuk `?shot=drills`).
+
+## Storyboard screenshot (1280×720 JPG q88, semua < 256 KiB)
+
+Capture Chrome headless shell dari `?shot=…&seed=1`, inspeksi visual
+beberapa iterasi (overlap panel season/card diperbaiki, sweeper
+dijauhkan dari batu/impact):
+
+1. `1-cover.jpg` 202.938 B — last stone end 8 di Aurora Dome, 5—6,
+   HAMMER: AMBER, house ungu besar, dua sweeper jelas, brush lane,
+   season card (AURORA DOME, bar SPEED/CURL, NEXT 3/6 INGRID SOL
+   W2–L1, MEDALS 7/12), DRILLS ★10, telemetry.
+2. `2-aim.jpg` 239.351 B — sheet penuh di antara stands berundak +
+   boards sponsor, prediksi melengkung + landing ring di button,
+   ghost lane, house cam, END 3/8, 2—2, HAMMER: AMBER.
+3. `3-sweep.jpg` 194.326 B — takeout close-up, impact ring + spray,
+   batu teal terlempar, sweeper di tepi house, HAMMER: TEAL, 3—3.
+4. `4-season.jpg` 218.788 B — sistem baru: season tour map 6 venue
+   (mini sheet, bar SPD/CRL, BEATEN/HERE/LOCKED), medal row 7/12,
+   delivery live di es Aurora, END 5/8, 4—3, HAMMER: AMBER.
+
+Semua shot: sheet dari atas + house + batu dua tim + brush trail +
+END/HAMMER/score terbaca. Staging progres konsisten di keempatnya
+(drills ★10/18, ladder W 2–L 1, medal 7/12, venue Aurora Dome).
+
+Uji thumbnail: contact sheet (cover 960×540 + 3 shot 320×180) dan
+versi lebar 480 diinspeksi visual. Cover terbaca penuh di 480
+(END 8/8, 5—6, HAMMER: AMBER, LAST STONE, house ungu + sweeper +
+lane); tiga shot kecil beda momen/skala nyata dan END/score/HAMMER
+masing-masing terbaca di 320.
+
+## Verifikasi (angka)
+
+- `node tools/qa.mjs`: **27/27 PASS** (tidak turun).
+- `node tools/qa-drills.mjs`: **26/26 PASS**.
+- `node tools/qa-ladder.mjs`: **30/30 PASS**.
+- `node tools/qa-season.mjs` (baru): **24/24 PASS** — 6 venue unik,
+  bar turunan fisika, carry fast-vs-heavy beda 4,25 m, bend
+  summit-vs-willow beda 0,45 m, draw weight + AI mengikuti venue
+  (AI 6,62 m/s Foundry vs 5,95 Glacier), baseline pulih, trigger
+  medal hanya untuk manusia, persistensi + storage korup, telemetry
+  drift 0,55 m dari trail uji.
+- `node --check` semua `game/src/*.js` hijau. Grep network pola ketat
+  di `game/` + `main.ts` bersih (hanya false positive lama
+  "expectedCurl" pada pola longgar).
+- Dossier: `MAKEFUN_OUTPUT_DIR=<tmp> node main.ts` dua run identik
+  (sha256 dossier.json sama `52941f12…`, diff -r kosong, tepat 4
+  screenshot termasuk `4-season.jpg`, file render/season/achievements
+  ikut ter-copy).
+- Smoke interaksi browser nyata (Chrome headless shell via CDP, klik
+  sintetis): boot vs PIPPA VALE di Willow Creek; SEASON MAP membuka
+  map; klik Summit terkunci ditolak ("beat PIPPA VALE first"); klik
+  Willow Creek travel + match baru; RELEASE meluncur, settle, AI
+  membalas guard; **medal nyata terpicu dari delivery pertama**
+  (localStorage: first-counter + button-kiss); key G membuka drills,
+  key T membuka season map dari drills.
+
+## Sisa celah
+
+- Ladder tetap 6 rival (bukan 12): gaya AI keenamnya teruji beda;
+  menambah 6 lagi tanpa gaya yang benar-benar baru hanya klaim scope.
+  Scope baru datang dari 6 venue berparameter es + 12 medal +
+  telemetry, bukan angka judul.
+- Ghost replay tetap satu slot; progres persisten per-browser.
+- Figur sweeper masih sprite tegak di sheet top-down, kini besar dan
+  jelas serta tidak menimpa batu, tetapi bukan figur top-down sejati.
+- Shot drills tidak lagi di contact sheet (diganti season); drills
+  tetap terlihat dari tombol DRILLS ★10 + outline `drills.js`.
+- Tidak ada klaim peluang naik tanpa bukti: rank resmi terakhir
+  **488/6374 (score 611876)**. v3 menutup celah yang terlihat
+  (visual flat, sweeper blob, strip titik, panel padat, render.js
+  raksasa) dan menambah dua sistem kedalaman nyata yang terlihat,
+  tetapi top-50 tetap berarti kira-kira top 0,8% field.
+
+## Gate resubmit (builder tidak submit sendiri)
+
+QA hijau (27+26+30+24) ✓ · dossier dua run identik ✓ · grep network
+bersih ✓ · screenshot terinspeksi + uji thumbnail ✓ · bundle: sesi
+v3 ini + sesi P0/P1/P2 + sesi lama WAJIB masuk (koordinator merakit).
+Menurut builder v3 layak resubmit gratis sebelum round 3
+(3 Jan 10:25 WIB) begitu bundle lengkap: perbaikan nyata terlihat di
+screenshot dan outline, tanpa risiko gameplay (QA lama utuh), dan
+entry final bisa di-pick kembali ke submission v2 bila hasil round 3
+ternyata lebih buruk.
+
+---
+
+# Riwayat v2 di bawah ini (STATUS v2 P0/P1/P2, dipertahankan apa adanya)
+
 # STATUS — HURRY HARD! v2 P0 screenshot/HUD (best-curling-game-20261228-2125)
 
 Rebuild P0 dikerjakan 2026-12-30 malam WIB di copy terpisah `entries/curling-v2/`

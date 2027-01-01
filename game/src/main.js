@@ -1,22 +1,32 @@
 // main.js — HURRY HARD! game loop and match orchestration: aiming with a
 // live curl prediction, delivery, sweeping, AI turns, end scoring, the
 // broadcast camera that pushes in from the full sheet to the house (and
-// pulls back to the full sheet for ghost replay), the rival skip ladder
-// (six named AI skips with different calling styles, W-L saved), the
-// called-shot drill board (graded throws on set-up positions, stars
-// saved) and ghost replay of the last delivery over the live sheet.
+// pulls back to the full sheet for ghost replay), the season tour (six
+// venues whose ice really changes friction and curl, season.js), the
+// rival skip ladder (six named AI skips defending those venues), twelve
+// achievements earned from settled positions (achievements.js), shot
+// telemetry after every delivery, the called-shot drill board and ghost
+// replay of the last delivery over the live sheet.
 import {
   SHEET, makeStone, stepStones, anyMoving, applyOutOfPlay, simulateShot,
   weightToSpeed, speedToWeight, speedForStopDistance, scoreEnd, shotStone,
+  setIceProfile, distToButton, inHouse, inFreeGuardZone,
 } from './physics.js';
 import {
   TEAMS, newMatch, currentTeam, stonesLeft, isHumanTurn, guardSnapshot,
   enforceFreeGuard, finishEnd, say, totalScore, endLabel,
 } from './state.js';
 import {
-  RIVAL_SKIPS, LADDER_TIERS, rivalById, nextRival, isUnlocked, ladderRecord,
-  loadLadderProgress, saveLadderProgress, recordLadderResult,
+  RIVAL_SKIPS, LADDER_TIERS, rivalById, rivalIndex, nextRival, isUnlocked,
+  ladderRecord, loadLadderProgress, saveLadderProgress, recordLadderResult,
 } from './ladder.js';
+import {
+  SEASON_VENUES, venueById, venueForRivalIndex, iceReport, shotTelemetry,
+} from './season.js';
+import {
+  ACHIEVEMENTS, loadAchievementProgress, saveAchievementProgress,
+  unlockAchievement, shotAchievements, endAchievements,
+} from './achievements.js';
 import { chooseShot } from './ai.js';
 import { drawFrame, screenToWorld, W, H } from './render.js';
 import { attachInput } from './input.js';
@@ -61,12 +71,17 @@ const frozenShot = params.get('shot');
 // Called-shot drills + ghost replay state. Drilling swaps in a set-up
 // position on the same sheet (keeping the match's end/score/hammer in the
 // top bug) and restores the saved match untouched on exit.
-let screen = 'match';            // 'match' | 'drills' | 'ladder'
+let screen = 'match';            // 'match' | 'drills' | 'ladder' | 'season'
 let savedMatch = null;
 let drillSession = null;         // { index, attempts, lastResult, awaiting, setupIds }
 let drillProgress = loadDrillProgress();
 let ladderProgress = loadLadderProgress();
 let ladderRecorded = false;      // this match's W/L already written
+let achievementProgress = loadAchievementProgress();
+let latestAchievement = null;    // most recently earned medal (panel)
+let achievementToast = null;     // { def, timer } gold chip on the sheet
+let telemetry = null;            // last delivery's measured shot telemetry
+let releaseSpeed = 0, sweepSeconds = 0, preShotStone = null;
 const ghostReplay = new GhostReplay();
 let replayPlayback = null;       // { t } while the ghost is playing
 let frozenGhost = null;          // screenshot preset ghost frame
@@ -74,6 +89,23 @@ let frozenGhost = null;          // screenshot preset ghost frame
 // Full sheet filling the frame width while aiming (crowd trimmed in render).
 const AIM_CAM = { cx: -9.15, cy: 0, scale: 38 };
 const HOUSE_CAM = { cx: -0.45, cy: 0, scale: 94 };
+
+/** The venue this match is played at; its ice drives the physics. */
+function venue() { return venueById(match.venueId); }
+function applyVenueIce() { setIceProfile(venue().ice); }
+
+/** Award medals by id; newly earned ones toast and persist. */
+function award(ids) {
+  for (const id of ids) {
+    const def = unlockAchievement(achievementProgress, id);
+    if (def) {
+      latestAchievement = def;
+      achievementToast = { def, timer: 3.4 };
+      saveAchievementProgress(achievementProgress);
+      statusEl.textContent = `Medal earned: ${def.name}. ${def.how}.`;
+    }
+  }
+}
 
 function fitCanvas() {
   const scale = Math.min(innerWidth / W, innerHeight / H);
@@ -135,6 +167,12 @@ function releaseStone(shot) {
   delivered = stone;
   match.thrown[team]++;
   match.phase = 'sliding';
+  releaseSpeed = shot.speed;
+  sweepSeconds = 0;
+  telemetry = null;
+  const pre = scoreEnd(match.stones.filter((x) => x.id !== stone.id));
+  preShotStone = pre.counting.length
+    ? { id: pre.counting[0], team: pre.team } : null;
   trail = [{ x: stone.x, y: stone.y }];
   banner = null;
   replayPlayback = null;
@@ -160,6 +198,7 @@ function settleShot() {
   audio.stopBeds();
   replayTrail = trail;
   ghostReplay.finish(time, match.stones);
+  telemetry = shotTelemetry(trail, releaseSpeed, sweepSeconds);
   if (screen === 'drills' && drillSession) {
     // Grade the called shot from where the stones actually settled.
     const drill = CALLED_SHOT_DRILLS[drillSession.index];
@@ -176,6 +215,7 @@ function settleShot() {
       colour: result.stars ? '#ffd166' : '#fca5a5',
     };
     bannerTimer = 999;
+    if (totalDrillStars(drillProgress) >= 12) award(['drill-master']);
     if (result.stars === 3) audio.crowdCheer(true);
     else if (result.stars > 0) audio.crowdCheer(false);
     say(match, `${result.headline} — ${result.detail}`);
@@ -184,6 +224,24 @@ function settleShot() {
     return;
   }
   const team = delivered.team;
+  // Achievements from the settled position (human deliveries only).
+  const settled = scoreEnd(match.stones);
+  const struck = preShotStone
+    ? match.stones.find((x) => x.id === preShotStone.id) : null;
+  award(shotAchievements({
+    team,
+    deliveredInHouse: inHouse(delivered),
+    deliveredDist: distToButton(delivered),
+    countingTeam: settled.team,
+    countingIds: settled.counting,
+    deliveredId: delivered.id,
+    guardCount: match.stones.filter(
+      (x) => x.team === 0 && inFreeGuardZone(x)).length,
+    removedShotStone: !!(preShotStone && preShotStone.team === 1
+      && struck?.out && delivered.touched),
+    swept: sweepSeconds > 0.25,
+  }));
+  preShotStone = null;
   if (fgzNote) say(match, fgzNote);
   else if (removed.some((s) => s.id === delivered.id)) {
     say(match, `${TEAMS[team].name} stone removed — hogged or through the house.`);
@@ -196,6 +254,9 @@ function settleShot() {
     match.phase = 'endDone';
     endTimer = 3.6;
     const result = scoreEnd(match.stones);
+    award(endAchievements({
+      scoringTeam: result.team, points: result.points, hammerTeam: match.hammer,
+    }));
     banner = result.team === null
       ? {
           title: `${match.end > 8 ? 'EXTRA END' : `END ${match.end}`} BLANKED`,
@@ -221,6 +282,10 @@ function closeEnd() {
   say(match, summary);
   trail = []; replayTrail = []; delivered = null;
   if (match.phase === 'matchDone') {
+    if (match.winner === 0) {
+      award(match.mode === 'ai' && match.rivalId
+        ? ['match-winner', 'ladder-climber'] : ['match-winner']);
+    }
     // Ladder bookkeeping, once per match: a win beats the rival and
     // unlocks the next skip; a loss leaves them next up for a rematch.
     let sub = 'Eight ends of guards, takeouts and hammer pressure. New match?';
@@ -245,6 +310,7 @@ function closeEnd() {
     bannerTimer = 999;
     audio.crowdCheer(true);
   } else {
+    if (match.end > 8) award(['extra-end']);
     banner = {
       title: endLabel(match).replace('/8', ''),
       sub: `${TEAMS[match.hammer].name} holds the hammer · ${TEAMS[1 - match.hammer].name} throws first`,
@@ -292,6 +358,10 @@ function update(dt) {
   if (frozenShot) { time = 2.0; return; } // deterministic screenshot frame
   time += dt;
   shoutCooldown = Math.max(0, shoutCooldown - dt);
+  if (achievementToast) {
+    achievementToast.timer -= dt;
+    if (achievementToast.timer <= 0) achievementToast = null;
+  }
   if (bannerTimer > 0 && bannerTimer < 900) {
     bannerTimer -= dt;
     if (bannerTimer <= 0) banner = null;
@@ -314,7 +384,7 @@ function update(dt) {
 
   // The ladder board pauses the match behind it: no AI release, no end
   // closing while the player is choosing a rival.
-  if (screen !== 'ladder' && match.phase === 'aim' && !isHumanTurn(match)) {
+  if (screen === 'match' && match.phase === 'aim' && !isHumanTurn(match)) {
     if (aiTimer > 0) { aiTimer -= dt; if (aiTimer <= 0) takeAiTurn(); }
     else if (aiTimer < 0) {
       aiTimer += dt;
@@ -327,6 +397,7 @@ function update(dt) {
   }
   if (match.phase === 'sliding') {
     const sweeping = sweepingNow();
+    if (sweeping) sweepSeconds += dt * 1.22;
     if (sweeping && shoutCooldown === 0) { audio.hurryHard(0.7); shoutCooldown = 2.6; }
     audio.setSweeping(sweeping);
     // Fixed-step physics at 240 Hz, game time slightly brisk.
@@ -433,7 +504,14 @@ function frame(now) {
     camera, delivered, sweeping: sweepingNow(),
     trail, replayTrail, particles, impact, banner, time,
     humanTurn: screen === 'drills' ? match.phase === 'aim'
-      : screen === 'ladder' ? false : isHumanTurn(match),
+      : screen !== 'match' ? false : isHumanTurn(match),
+    venue: venue(),
+    season: { open: screen === 'season', venues: SEASON_VENUES },
+    achievements: {
+      list: ACHIEVEMENTS, progress: achievementProgress, latest: latestAchievement,
+    },
+    telemetry,
+    toast: achievementToast?.def ?? null,
     predictedPath,
     countingIds: scoreEnd(match.stones).counting,
     shotInfo: shotInfo(),
@@ -496,13 +574,18 @@ function resetMatch(mode = 'ai', rivalId = null) {
   screen = 'match'; savedMatch = null; drillSession = null;
   const rival = mode === 'ai'
     ? rivalById(rivalId ?? nextRival(ladderProgress).rival.id) : null;
+  const homeVenue = rival
+    ? venueForRivalIndex(rivalIndex(rival.id)) : venue();
   match = newMatch(mode, rival ? rival.difficulty : 1);
   match.rivalId = rival?.id ?? null;
+  match.venueId = homeVenue.id;
+  applyVenueIce();
+  telemetry = null;
   ladderRecorded = false;
   if (rival) {
     match.commentary = [
-      `${rival.name} — ${rival.style}. ${rival.blurb}`,
-      'Teal holds the hammer in end 1. You chase.',
+      `${homeVenue.name}: ${homeVenue.tagline}`,
+      `${rival.name} — ${rival.style}. Teal holds hammer; you chase.`,
     ];
   }
   delivered = null; trail = []; replayTrail = [];
@@ -510,8 +593,8 @@ function resetMatch(mode = 'ai', rivalId = null) {
   banner = {
     title: 'HURRY HARD!',
     sub: rival
-      ? `End 1 of 8 · vs ${rival.name} (${rival.style}) · hammer TEAL`
-      : `End 1 of 8 · ${TEAMS[match.hammer].name} holds the hammer`,
+      ? `${homeVenue.name} · ${iceReport(homeVenue)} · vs ${rival.name}`
+      : `${homeVenue.name} · ${iceReport(homeVenue)} · hammer ${TEAMS[match.hammer].name}`,
     colour: '#f59e0b',
   };
   bannerTimer = 2.6;
@@ -534,6 +617,8 @@ function setupDrill(index, preserve = false) {
   arena.scores = keep.scores.map((row) => [...row]);
   arena.hammer = keep.hammer;
   arena.rivalId = keep.rivalId ?? null;
+  arena.venueId = keep.venueId ?? null;
+  setIceProfile(null); // drills are calibrated on neutral club ice
   arena.commentary = [...keep.commentary];
   // Thrown counts put AMBER to throw with the free-guard rule already
   // lifted, so takeout/freeze drills grade the shot, not the rulebook.
@@ -566,7 +651,7 @@ function setupDrill(index, preserve = false) {
 
 function enterDrills() {
   if (screen === 'drills' || match.phase === 'sliding') return;
-  savedMatch = match;
+  if (screen === 'match') savedMatch = match;
   screen = 'drills';
   setupDrill(firstUnfinishedDrill(drillProgress));
   audio.uiClick();
@@ -579,6 +664,7 @@ function exitDrills() {
   stopTransient();
   match = savedMatch ?? newMatch('ai', 1);
   savedMatch = null; drillSession = null; screen = 'match';
+  applyVenueIce(); // back on the venue's real ice
   delivered = null; trail = [];
   banner = null;
   camera = { ...AIM_CAM };
@@ -609,6 +695,44 @@ function exitLadder() {
   applyShotPreset('draw');
   resumeMatch();
   predictionDirty = true;
+  audio.uiClick();
+}
+
+// ------------------------------------------------------------ season tour
+function enterSeason() {
+  if (screen === 'season' || match.phase === 'sliding') return;
+  if (screen === 'match') savedMatch = match;
+  screen = 'season';
+  replayPlayback = null;
+  banner = null;
+  statusEl.textContent = `Season tour map. You are at ${venue().name}.`;
+  audio.uiClick();
+}
+
+function exitSeason() {
+  if (screen !== 'season') return;
+  stopTransient();
+  match = savedMatch ?? match;
+  savedMatch = null; screen = 'match';
+  applyVenueIce();
+  banner = null;
+  camera = { ...AIM_CAM };
+  applyShotPreset('draw');
+  resumeMatch();
+  predictionDirty = true;
+  audio.uiClick();
+}
+
+/** Travel to a venue stop: its home skip, its ice, a fresh match. */
+function selectVenue(index) {
+  const stop = SEASON_VENUES[index];
+  const rival = RIVAL_SKIPS[index];
+  if (!stop || !rival || match.phase === 'sliding') return;
+  if (!isUnlocked(ladderProgress, rival.id)) {
+    statusEl.textContent = `${stop.name} is locked — beat ${nextRival(ladderProgress).rival.name} first.`;
+    return;
+  }
+  resetMatch('ai', rival.id);
   audio.uiClick();
 }
 
@@ -661,6 +785,10 @@ attachInput(canvas, {
     audio.uiClick();
   },
   onRelease: () => {
+    if (screen === 'season') {
+      selectVenue(nextRival(ladderProgress).index);
+      return;
+    }
     if (screen === 'ladder') {
       // The big button challenges the next rival up the ladder.
       selectRival(nextRival(ladderProgress).index);
@@ -698,12 +826,25 @@ attachInput(canvas, {
   isLadder: () => screen === 'ladder',
   onLadderSelect: (i) => selectRival(i),
   onLadderBack: () => exitLadder(),
+  isSeason: () => screen === 'season',
+  onSeason: () => enterSeason(),
+  onSeasonSelect: (i) => selectVenue(i),
+  onSeasonBack: () => exitSeason(),
   onKey: (key) => {
     if (key === 'm') { audio.setMuted(!audio.isMuted()); return; }
-    if (key === 'g') { if (screen === 'drills') exitDrills(); else enterDrills(); return; }
+    if (key === 'g') {
+      if (screen === 'drills') exitDrills();
+      else { if (screen === 'season') exitSeason(); if (screen === 'ladder') exitLadder(); enterDrills(); }
+      return;
+    }
+    if (key === 't') {
+      if (screen === 'season') exitSeason();
+      else { if (screen === 'drills') exitDrills(); if (screen === 'ladder') exitLadder(); enterSeason(); }
+      return;
+    }
     if (key === 'l') {
       if (screen === 'ladder') exitLadder();
-      else { if (screen === 'drills') exitDrills(); enterLadder(); }
+      else { if (screen === 'drills') exitDrills(); if (screen === 'season') exitSeason(); enterLadder(); }
       return;
     }
     if (key === 'p') { startReplay(); return; }
@@ -749,6 +890,11 @@ if (frozenShot) {
   // DRILLS star count and ladder W-L match the drills shot's board.
   if (shot.drillProgress) drillProgress = shot.drillProgress;
   if (shot.ladderProgress) ladderProgress = shot.ladderProgress;
+  if (shot.achievementProgress) achievementProgress = shot.achievementProgress;
+  if (shot.latestAchievement) latestAchievement = shot.latestAchievement;
+  if (shot.telemetry) telemetry = shot.telemetry;
+  if (shot.season) { screen = 'season'; savedMatch = shot.match; }
+  applyVenueIce();
   if (shot.drill) {
     screen = 'drills';
     savedMatch = shot.match;

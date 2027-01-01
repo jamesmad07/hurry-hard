@@ -1,8 +1,8 @@
 // input.js — mouse and keyboard. Aim with the mouse over the sheet (the
 // skip's broom follows you), drag the weight meter, click RELEASE, then
-// hold SPACE or the mouse to sweep. The panel also opens the rival skip
-// ladder, the called-shot drill board and ghost replay. Keys mirror
-// everything.
+// hold SPACE or the mouse to sweep. The panel also opens the season
+// tour map, the rival skip ladder, the called-shot drill board and
+// ghost replay. Keys mirror everything.
 import { uiRects, VIEW, W, H } from './render.js';
 
 function inside(r, x, y) {
@@ -54,7 +54,14 @@ export function attachInput(canvas, handlers) {
       handlers.onWeight(weightFromX(x));
       return;
     }
-    if (handlers.isLadder?.()) {
+    if (handlers.isSeason?.()) {
+      for (let i = 0; i < 6; i++) {
+        if (inside(rects['season_' + i], x, y)) { handlers.onSeasonSelect(i); return; }
+      }
+      if (inside(rects.season_back, x, y)) { handlers.onSeasonBack(); return; }
+      if (inside(rects.season_drills, x, y)) { handlers.onDrills(); return; }
+      if (inside(rects.season_replay, x, y)) { handlers.onReplay(); return; }
+    } else if (handlers.isLadder?.()) {
       for (let i = 0; i < 6; i++) {
         if (inside(rects['ladder_' + i], x, y)) { handlers.onLadderSelect(i); return; }
       }
@@ -72,6 +79,7 @@ export function attachInput(canvas, handlers) {
     } else {
       if (inside(rects.drills, x, y)) { handlers.onDrills(); return; }
       if (inside(rects.replay, x, y)) { handlers.onReplay(); return; }
+      if (inside(rects.season, x, y)) { handlers.onSeason(); return; }
       if (inside(rects.mode_ai, x, y)) { handlers.onMode('ai'); return; }
       if (inside(rects.mode_2p, x, y)) { handlers.onMode('2p'); return; }
       if (inside(rects.ladder, x, y)) { handlers.onLadder(); return; }
